@@ -23,3 +23,6 @@ cmake-*.sh
 
 # Swiss Ephemeris data files (licensed data, kept out of git)
 ephe/
+
+# Lambda package (built from the deployed one + bootstrap; holds the compiled engine)
+lambda.zip
