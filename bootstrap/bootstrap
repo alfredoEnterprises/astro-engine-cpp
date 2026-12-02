@@ -15,6 +15,21 @@ escape_json() {
     -e 's/\n/\\n/g'
 }
 
+# Every caller sends the shared engine key in the x-api-key header; the Lambda's
+# ENGINE_API_KEY environment variable holds the expected value. Without it the engine
+# answers nobody (fails closed). Prints ok | denied | not-configured.
+engine_key_status() {
+  expected=${ENGINE_API_KEY:-}
+  if [ -z "$expected" ]; then echo "not-configured"; return; fi
+  # The HTTP API event is one line of JSON with lower-cased header names; quotes inside
+  # the request body are escaped, so only the real header can match.
+  sent=$(printf '%s' "$1" | tr -d '\n' | sed -n 's/.*"headers":[[:space:]]*{[^}]*"x-api-key":[[:space:]]*"\([^"]*\)".*/\1/p')
+  if [ -n "$sent" ] && [ "$sent" = "$expected" ]; then echo "ok"; else echo "denied"; fi
+}
+
+# Tests source this file with BOOTSTRAP_TEST=1 to reach the functions without the loop.
+if [ "${BOOTSTRAP_TEST:-}" = "1" ]; then return 0 2>/dev/null || exit 0; fi
+
 log "Starting bootstrap… Runtime API: $AWS_LAMBDA_RUNTIME_API"
 
 while true
@@ -34,6 +49,22 @@ do
   fi
 
   EVENT=$(cat /tmp/event.json)
+
+  KEY_STATUS=$(engine_key_status "$EVENT")
+  if [ "$KEY_STATUS" != "ok" ]; then
+    if [ "$KEY_STATUS" = "not-configured" ]; then
+      log "ENGINE_KEY_NOT_CONFIGURED: set ENGINE_API_KEY on this Lambda"
+      REJECTION='{"statusCode":500,"headers":{"Content-Type":"application/json"},"body":"{\"ok\":false,\"error\":\"Engine key not configured\"}"}'
+    else
+      log "ENGINE_KEY_DENIED"
+      REJECTION='{"statusCode":403,"headers":{"Content-Type":"application/json"},"body":"{\"ok\":false,\"error\":\"Forbidden\"}"}'
+    fi
+    curl -sS -X POST \
+      "http://${AWS_LAMBDA_RUNTIME_API}/2018-06-01/runtime/invocation/${REQUEST_ID}/response" \
+      -H "Content-Type: application/json" \
+      -d "$REJECTION"
+    continue
+  fi
 
   log "Invoking chart_handler…"
 
